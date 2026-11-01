@@ -2009,3 +2009,176 @@ tokenString, err := token.SignedString([]byte(cfg.JWTSecret))
     *   **Symmetric Encryption:** HS256 is a *symmetric* algorithm. This means the exact same secret key (`cfg.JWTSecret`) is used to *create* the signature, and will be used later to *verify* the signature.
 *   **`SignedString`:** This function takes the Header, takes your Claims, and hashes them together using your server's highly guarded `JWTSecret`. 
 *   **The Result:** If a hacker intercepts the token and changes the `user_id` from `1` to `2`, the signature will become invalid. When your server receives the tampered token, it will re-calculate the signature using the `JWTSecret`, realize it doesn't match, and reject the request.
+
+
+# Chapter 39: Creating the Authentication Middleware
+Here are your updated study notes with the new, detailed explanation for Step 3 integrated into the code walkthrough.
+
+## 1. Core Concepts
+
+### What is a Middleware?
+Think of a middleware as a **security checkpoint** at an airport. 
+When a user makes an HTTP request to create a Todo, the request doesn't go straight to the `CreateTodoHandler`. Instead, it hits the middleware first. 
+*   If the user has a valid ticket (token), the middleware lets them pass through to the handler.
+*   If they don't have a ticket, or it's fake/expired, the middleware rejects them immediately, and the handler is never executed.
+
+### What is a "Bearer" Token?
+In web development, there is a standard format for sending tokens in HTTP headers. The key is `Authorization`, and the value is the word `Bearer`, followed by a space, followed by the token.
+*   **Format:** `Authorization: Bearer eyJhbGciOiJIUzI1Ni...`
+*   "Bearer" simply means: *"Give access to the person bearing (holding) this token."*
+
+### What is `c.Abort()`?
+In Gin, multiple functions can run in a chain (e.g., `Middleware` ➔ `Handler`). 
+If you just write `return` inside a middleware, it stops the *current* function, but Gin might still try to run the next function in the chain. 
+Calling `c.Abort()` explicitly tells Gin: **"Stop the entire chain right now. Do not run any subsequent handlers."**
+
+---
+
+## 2. Code Walkthrough: Line by Line
+
+### Step 1: Extracting the Header
+```go
+func AuthMiddleware(cfg *config.Config) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		// 1. Look for the "Authorization" key in the HTTP headers
+		authHeader := c.GetHeader("Authorization")
+
+		// 2. If it's completely empty, the user isn't logged in.
+		if authHeader == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "Auth header is required"})
+			c.Abort() // Stop the request chain
+			return    // Exit this function
+		}
+```
+
+### Step 2: Trimming the "Bearer " Prefix
+```go
+		// 3. Remove "Bearer " from the start of the string to isolate the actual token
+		tokenString := strings.TrimPrefix(authHeader, "Bearer ")
+		
+		// 4. If the string is empty, OR if it didn't change (meaning "Bearer " wasn't there)
+		if tokenString == "" || tokenString == authHeader {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid authorization"})
+			c.Abort()
+			return
+		}
+```
+
+### Step 3: Parsing and Verifying the Token (The Callback)
+**Our goal:** A user sends a JWT token with their request. We want to check whether that token is genuine.
+
+Look at this code:
+```go
+token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
+    if token.Method.Alg() != jwt.SigningMethodHS256.Alg() {
+        return nil, fmt.Errorf("Unexpected signing method %v", token.Header["alg"])
+    }
+    return []byte(cfg.JWTSecret), nil
+})
+```
+
+**1. Start parsing the token**
+```go
+token, err := jwt.Parse(tokenString, ...)
+```
+We're asking the JWT library: *"Here is the JWT I received from the user. Please check whether it's valid."*
+But the JWT library needs something from us: the secret key used to verify the token. That's where the callback comes in.
+
+**2. Give the JWT library a function**
+```go
+func(token *jwt.Token) (interface{}, error) {
+    // Code here
+}
+```
+This is just a function we're handing over to `jwt.Parse()`. We're essentially telling the JWT library: *"When you need the secret key to verify the token, execute this function."* We aren't executing this function ourselves. The JWT library executes it.
+
+**3. Check the signing algorithm**
+```go
+if token.Method.Alg() != jwt.SigningMethodHS256.Alg() {
+    return nil, fmt.Errorf("Unexpected signing method %v", token.Header["alg"])
+}
+```
+The JWT library gives our callback information about the incoming token. We check whether it uses HS256, the algorithm our application expects. If it doesn't, we return an error.
+
+**4. Give the JWT library our secret**
+```go
+return []byte(cfg.JWTSecret), nil
+```
+If the algorithm is correct, we return our application's JWT secret. The JWT library now has the secret it needs to verify the token's signature.
+
+**5. JWT library finishes validation**
+```go
+token, err := jwt.Parse(...)
+```
+After receiving the secret, the JWT library verifies the signature and validates the token. It gives us two things:
+*   `token`: The parsed JWT.
+*   `err`: Any error encountered during parsing or validation.
+
+**The entire thing in one example:**
+Imagine you're checking someone's ID at a security checkpoint.
+1.  **User presents ID:** `tokenString`
+2.  **Security officer checks the ID:** `jwt.Parse()`
+3.  **Officer asks you for the verification key:** Executes your callback.
+4.  **You check the ID format:** Makes sure the algorithm is HS256.
+5.  **You provide the secret key:** `cfg.JWTSecret`.
+6.  **Officer verifies the ID:** JWT library checks the signature.
+
+*The one thing I want you to remember: A callback is simply a function you give to another function. The other function decides when to execute it. In your case, `jwt.Parse()` executes your callback to get the secret key needed to verify the JWT.*
+
+```go
+		// If parsing failed, or the signature was invalid/tampered with
+		if err != nil || !token.Valid {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid or expired token"})
+			c.Abort()
+			return
+		}
+```
+
+### Step 4: Extracting the Claims (Payload)
+```go
+		// Type Assertion: Convert the generic token.Claims into a jwt.MapClaims (a map of strings to any)
+		claims, ok := token.Claims.(jwt.MapClaims)
+		if !ok {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid claims token"})
+			c.Abort()
+			return
+		}
+		
+		// Extract the "user_id" from the map, and assert that it is a string
+		userID, ok := claims["user_id"].(string)
+		if !ok {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid claims token"})
+			c.Abort()
+			return
+		}
+```
+
+### Step 5: Checking Expiration
+```go
+		// Extract the "exp" (expiration) claim. 
+		// Note: When Go decodes JSON numbers from a map[string]any, it defaults to float64!
+		if exp, ok := claims["exp"].(float64); ok {
+			
+			// Convert the float64 Unix timestamp back into a standard Go time.Time object
+			expirationTime := time.Unix(int64(exp), 0)
+			
+			// Check if the current server time is AFTER the expiration time
+			if time.Now().After(expirationTime) {
+				c.JSON(http.StatusUnauthorized, gin.H{"error": "Token expired"})
+				c.Abort()
+				return
+			}
+		}
+```
+
+### Step 6: Passing Data to the Next Handler
+```go
+		// Store the extracted userID inside the Gin Context. 
+		// This allows the next handler (e.g., CreateTodo) to know exactly WHO is making the request!
+		c.Set("user_id", userID)
+		
+		// The checkpoint is clear! Tell Gin to move on to the actual route handler.
+		c.Next()
+	}
+}
+```

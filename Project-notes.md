@@ -1096,3 +1096,5 @@ You now have two routes that look identical but do different things:
 
 **Why is this allowed?** 
 In REST APIs, the URL path (`/todos`) represents the *resource*, while the HTTP Method (`GET`, `POST`, `PUT`, `DELETE`) represents the *action*. Because the HTTP methods are different, the router knows exactly which handler to trigger, even though the URL is exactly the same.
+
+Project is done!

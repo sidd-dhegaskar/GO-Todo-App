@@ -7,6 +7,7 @@ import(
 	"todo_api/internal/database"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"todo_api/internal/handlers"
+	"todo_api/internal/middleware"
 
 )
 
@@ -38,10 +39,14 @@ func main(){
 			"databse": "connected",
 		})
 	})
-	router.POST("/todos", handlers.CreateTodoHandler(pool))
-	router.GET("/todos", handlers.GetAllTodosHandler(pool))
-	router.GET("/todos/:id", handlers.GetTodoByIDHandler(pool))
-	router.PUT("/todos/:id", handlers.UpdateTodoHandler(pool))
+	// Every route in this group requires a valid Bearer token
+	todos := router.Group("/todos", middleware.AuthMiddleware(cfg))
+	{
+		todos.POST("", handlers.CreateTodoHandler(pool))
+		todos.GET("", handlers.GetAllTodosHandler(pool))
+		todos.GET("/:id", handlers.GetTodoByIDHandler(pool))
+		todos.PUT("/:id", handlers.UpdateTodoHandler(pool))
+	}
 
 	router.POST("/auth/register", handlers.CreateUserHandler(pool))
 	router.POST("/auth/login", handlers.LoginHandler(pool,cfg))

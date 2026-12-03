@@ -24,14 +24,21 @@ type UpdateTodoInput struct{
 
 func CreateTodoHandler(pool *pgxpool.Pool) gin.HandlerFunc{
 	return func(c *gin.Context){
+		// Set by AuthMiddleware after the JWT is verified
+		userID := c.GetString("user_id")
+		if userID == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
+			return
+		}
+
 		var input CreateTodoInput
 
 		if err:= c.ShouldBindJSON(&input); err!=nil{
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return 
+			return
 		}
 
-		todo, err:= repository.CreateTodo(pool, input.Title, input.Completed)
+		todo, err:= repository.CreateTodo(pool, userID, input.Title, input.Completed)
 
 		if err!=nil{
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -43,7 +50,13 @@ func CreateTodoHandler(pool *pgxpool.Pool) gin.HandlerFunc{
 
 func GetAllTodosHandler(pool *pgxpool.Pool) gin.HandlerFunc{
 	return func(c *gin.Context){
-		todos,err :=repository.GetAllTodos(pool)
+		userID := c.GetString("user_id")
+		if userID == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
+			return
+		}
+
+		todos,err :=repository.GetAllTodos(pool, userID)
 
 		if err !=nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -56,13 +69,19 @@ func GetAllTodosHandler(pool *pgxpool.Pool) gin.HandlerFunc{
 
 func GetTodoByIDHandler(pool *pgxpool.Pool) gin.HandlerFunc{
 	return func(c *gin.Context){
+		userID := c.GetString("user_id")
+		if userID == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
+			return
+		}
+
 		idstr:= c.Param("id")
 		id, err:= strconv.Atoi(idstr)
 		if err!= nil{
 			c.JSON(http.StatusBadRequest,gin.H{"error":"Invalid todo ID"})
 			return
 		}
-		todo, err := repository.GetTodoByID(pool, id)
+		todo, err := repository.GetTodoByID(pool, userID, id)
 		if err != nil{
 			if err==pgx.ErrNoRows{
 				c.JSON(http.StatusNotFound, gin.H{"error":"Todo not found"})
@@ -77,6 +96,12 @@ func GetTodoByIDHandler(pool *pgxpool.Pool) gin.HandlerFunc{
 
 func UpdateTodoHandler(pool *pgxpool.Pool) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		userID := c.GetString("user_id")
+		if userID == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
+			return
+		}
+
 		idStr := c.Param("id")
 		id, err := strconv.Atoi(idStr)
 
@@ -102,7 +127,7 @@ func UpdateTodoHandler(pool *pgxpool.Pool) gin.HandlerFunc {
 			return
 		}
 
-		todo, err := repository.UpdateTodo(pool, id, input.Title, input.Completed)
+		todo, err := repository.UpdateTodo(pool, userID, id, input.Title, input.Completed)
 
 		if err != nil {
 			if err == pgx.ErrNoRows {

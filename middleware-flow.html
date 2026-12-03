@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How the Auth Middleware checks every request</title>
+<style>
+  :root{
+    --bg:#fafaf7; --card:#ffffff; --ink:#1d2433; --muted:#667085; --line:#d9dce3;
+    --blue:#2563eb; --bluebg:#e8f0ff;
+    --green:#15803d; --greenbg:#e6f6ec;
+    --red:#b42318; --redbg:#fdecea;
+    --amber:#b45309; --amberbg:#fff4e0;
+    --code:#f1f3f7;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#12151c; --card:#1a1f2b; --ink:#e7eaf0; --muted:#98a2b3; --line:#2f3646;
+      --blue:#7aa2ff; --bluebg:#1b2a4a;
+      --green:#5fd08a; --greenbg:#12301f;
+      --red:#ff8a80; --redbg:#3a1a18;
+      --amber:#ffc266; --amberbg:#3a2a10;
+      --code:#232a38;
+    }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+  main{max-width:880px;margin:0 auto;padding:32px 20px 80px}
+  h1{font-size:28px;margin:0 0 6px}
+  h2{font-size:21px;margin:48px 0 6px}
+  .sub{color:var(--muted);margin:0 0 24px}
+  p{margin:8px 0}
+  code{background:var(--code);padding:1px 6px;border-radius:5px;font:13.5px ui-monospace,Menlo,monospace}
+  pre{background:var(--code);padding:14px 16px;border-radius:10px;overflow:auto;font:13px/1.55 ui-monospace,Menlo,monospace;margin:10px 0}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;margin:14px 0}
+  .tag{display:inline-block;font-size:12px;font-weight:600;padding:2px 9px;border-radius:99px}
+  .t-blue{background:var(--bluebg);color:var(--blue)}
+  .t-green{background:var(--greenbg);color:var(--green)}
+  .t-red{background:var(--redbg);color:var(--red)}
+  .t-amber{background:var(--amberbg);color:var(--amber)}
+  svg{max-width:100%;height:auto;display:block}
+  svg text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;fill:var(--ink)}
+  svg .mono{font-family:ui-monospace,Menlo,monospace}
+  svg .muted{fill:var(--muted)}
+
+  /* idea cards */
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media(max-width:640px){.two{grid-template-columns:1fr}}
+
+  /* JWT pieces */
+  .jwt{display:flex;flex-wrap:wrap;gap:8px;align-items:stretch;margin:12px 0}
+  .jwt .part{flex:1 1 220px;border-radius:10px;padding:12px 14px;border:2px solid}
+  .jwt .part b{display:block;margin-bottom:4px}
+  .jwt .dot{align-self:center;font-size:28px;font-weight:700;color:var(--muted)}
+  .p1{border-color:var(--blue);background:var(--bluebg)}
+  .p2{border-color:var(--amber);background:var(--amberbg)}
+  .p3{border-color:var(--green);background:var(--greenbg)}
+  .part pre{background:transparent;padding:0;margin:4px 0 0;font-size:12.5px}
+
+  /* vertical flowchart */
+  .flow{margin:16px 0}
+  .row{display:grid;grid-template-columns:minmax(0,1.15fr) 90px minmax(0,1fr);align-items:center}
+  .step{background:var(--card);border:2px solid var(--blue);border-radius:12px;padding:10px 14px}
+  .step .n{display:inline-block;background:var(--blue);color:#fff;width:24px;height:24px;border-radius:50%;text-align:center;font-size:13px;line-height:24px;font-weight:700;margin-right:8px}
+  .step .q{font-weight:600}
+  .step small{display:block;color:var(--muted);margin-top:3px;font-size:13px}
+  .arrow-r{display:flex;align-items:center;justify-content:center;color:var(--red);font-weight:700;font-size:13px;gap:4px}
+  .fail{background:var(--redbg);border:2px solid var(--red);border-radius:12px;padding:8px 12px;font-size:14px}
+  .fail b{color:var(--red)}
+  .down{display:grid;grid-template-columns:minmax(0,1.15fr) 90px minmax(0,1fr);height:34px}
+  .down div:first-child{display:flex;align-items:center;justify-content:center;color:var(--green);font-weight:700;font-size:13px;gap:6px}
+  .down div:first-child::before{content:"";width:2px;height:100%;background:var(--green);display:block}
+  .pass{background:var(--greenbg);border:2px solid var(--green);border-radius:12px;padding:12px 14px}
+  .start{background:var(--bluebg);border:2px solid var(--blue);border-radius:12px;padding:10px 14px;font-weight:600}
+  @media(max-width:640px){
+    .row,.down{grid-template-columns:1fr;gap:6px}
+    .arrow-r{justify-content:flex-start}
+    .down div:nth-child(n+2){display:none}
+  }
+
+  table{border-collapse:collapse;width:100%;font-size:14.5px}
+  th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+  th{background:var(--code)}
+  .scenario h3{margin:0 0 8px;font-size:17px}
+  ol.trace{padding-left:20px;margin:6px 0}
+  ol.trace li{margin:3px 0}
+  .callout{border-left:4px solid var(--amber);background:var(--amberbg);padding:10px 14px;border-radius:0 10px 10px 0;margin:14px 0}
+</style>
+</head>
+<body>
+<main>
+
+<h1>How the Auth Middleware checks every request</h1>
+<p class="sub">A step-by-step picture of your Go Todo API: who is the caller, is the token real, and what runs next.</p>
+
+<!-- ============================================================ -->
+<h2>1. The big idea in one picture</h2>
+<p>Think of the API as an office building. <b>Login</b> is the front desk where you show your password and get a <b>visitor badge</b> (the token). The <b>middleware</b> is the security guard at the door of every todo room. The guard doesn't ask for your password again. The guard only looks at your badge.</p>
+
+<div class="card">
+<svg viewBox="0 0 800 250" role="img" aria-label="Two phases: login gives a token, then each request shows the token to the middleware guard">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#667085"/></marker>
+  </defs>
+  <text x="20" y="26" font-size="14" font-weight="700" class="muted">PHASE A: once, to get a badge</text>
+  <rect x="20" y="40" width="130" height="56" rx="10" fill="var(--bluebg)" stroke="var(--blue)" stroke-width="2"/>
+  <text x="85" y="73" text-anchor="middle" font-size="15" font-weight="600">Client</text>
+
+  <rect x="330" y="40" width="190" height="56" rx="10" fill="var(--card)" stroke="var(--line)" stroke-width="2"/>
+  <text x="425" y="63" text-anchor="middle" font-size="14" font-weight="600">POST /auth/login</text>
+  <text x="425" y="83" text-anchor="middle" font-size="12" class="muted">LoginHandler (no guard)</text>
+
+  <rect x="650" y="40" width="130" height="56" rx="10" fill="var(--greenbg)" stroke="var(--green)" stroke-width="2"/>
+  <text x="715" y="63" text-anchor="middle" font-size="13" font-weight="600">Check password</text>
+  <text x="715" y="83" text-anchor="middle" font-size="12" class="muted">bcrypt + sign JWT</text>
+
+  <line x1="150" y1="60" x2="326" y2="60" stroke="#667085" stroke-width="2" marker-end="url(#a)"/>
+  <text x="238" y="52" text-anchor="middle" font-size="12" class="muted">email + password</text>
+  <line x1="520" y1="68" x2="646" y2="68" stroke="#667085" stroke-width="2" marker-end="url(#a)"/>
+  <line x1="326" y1="88" x2="154" y2="88" stroke="var(--green)" stroke-width="2" marker-end="url(#a)"/>
+  <text x="238" y="106" text-anchor="middle" font-size="12" fill="var(--green)" style="fill:var(--green)">token (the badge)</text>
+
+  <line x1="20" y1="130" x2="780" y2="130" stroke="var(--line)" stroke-dasharray="5 5"/>
+
+  <text x="20" y="156" font-size="14" font-weight="700" class="muted">PHASE B: every todo request, show the badge</text>
+  <rect x="20" y="170" width="130" height="56" rx="10" fill="var(--bluebg)" stroke="var(--blue)" stroke-width="2"/>
+  <text x="85" y="203" text-anchor="middle" font-size="15" font-weight="600">Client</text>
+
+  <rect x="290" y="170" width="190" height="56" rx="10" fill="var(--amberbg)" stroke="var(--amber)" stroke-width="2"/>
+  <text x="385" y="193" text-anchor="middle" font-size="14" font-weight="600">AuthMiddleware</text>
+  <text x="385" y="213" text-anchor="middle" font-size="12" class="muted">the guard</text>
+
+  <rect x="620" y="170" width="160" height="56" rx="10" fill="var(--greenbg)" stroke="var(--green)" stroke-width="2"/>
+  <text x="700" y="193" text-anchor="middle" font-size="14" font-weight="600">Todo handler</text>
+  <text x="700" y="213" text-anchor="middle" font-size="12" class="muted">only if badge is OK</text>
+
+  <line x1="150" y1="198" x2="286" y2="198" stroke="#667085" stroke-width="2" marker-end="url(#a)"/>
+  <text x="218" y="190" text-anchor="middle" font-size="11" class="muted">Bearer token</text>
+  <line x1="480" y1="198" x2="616" y2="198" stroke="var(--green)" stroke-width="2" marker-end="url(#a)"/>
+  <text x="548" y="190" text-anchor="middle" font-size="11" style="fill:var(--green)">valid</text>
+</svg>
+</div>
+
+<!-- ============================================================ -->
+<h2>2. What is the token?</h2>
+<p>The token is a <b>JWT</b>. It's one long string made of three parts joined by dots. Login builds it in <code>user_handler.go</code>. The middleware takes it apart again.</p>
+
+<div class="card">
+<div class="jwt">
+  <div class="part p1"><b>1. Header</b>says how it was signed
+<pre>{ "alg": "HS256" }</pre></div>
+  <div class="dot">.</div>
+  <div class="part p2"><b>2. Payload (claims)</b>the facts about you
+<pre>{ "user_id": "9f3c…",
+  "email": "a@b.com",
+  "exp": 1767225600 }</pre></div>
+  <div class="dot">.</div>
+  <div class="part p3"><b>3. Signature</b>the tamper seal
+<pre>HMAC-SHA256(
+  header + "." + payload,
+  JWTSecret )</pre></div>
+</div>
+<p><b>The key trick:</b> only your server knows <code>JWTSecret</code>. The signature is a fingerprint of the header and payload made with that secret. If anyone edits the payload (say, changes <code>user_id</code>), the fingerprint no longer matches.</p>
+<p>The payload is <b>not encrypted</b>. Anyone can read it. It is <b>tamper-proof</b>, not secret, so never put passwords in it.</p>
+</div>
+
+<div class="card">
+<h3 style="margin-top:0">How the guard verifies the signature</h3>
+<svg viewBox="0 0 800 200" role="img" aria-label="Server recomputes the signature and compares it with the one in the token">
+  <rect x="20" y="20" width="220" height="70" rx="10" fill="var(--bluebg)" stroke="var(--blue)" stroke-width="2"/>
+  <text x="130" y="48" text-anchor="middle" font-size="14" font-weight="600">Token arrives</text>
+  <text x="130" y="70" text-anchor="middle" font-size="12" class="muted">header . payload . signature</text>
+
+  <rect x="20" y="115" width="220" height="64" rx="10" fill="var(--card)" stroke="var(--line)" stroke-width="2"/>
+  <text x="130" y="143" text-anchor="middle" font-size="14" font-weight="600">Server's JWTSecret</text>
+  <text x="130" y="163" text-anchor="middle" font-size="12" class="muted">never leaves the server</text>
+
+  <rect x="320" y="55" width="210" height="80" rx="10" fill="var(--amberbg)" stroke="var(--amber)" stroke-width="2"/>
+  <text x="425" y="86" text-anchor="middle" font-size="14" font-weight="600">Recompute signature</text>
+  <text x="425" y="108" text-anchor="middle" font-size="12" class="muted">from header + payload</text>
+  <text x="425" y="124" text-anchor="middle" font-size="12" class="muted">using the secret</text>
+
+  <rect x="600" y="20" width="180" height="64" rx="10" fill="var(--greenbg)" stroke="var(--green)" stroke-width="2"/>
+  <text x="690" y="48" text-anchor="middle" font-size="14" font-weight="600">Same as token's?</text>
+  <text x="690" y="68" text-anchor="middle" font-size="12" style="fill:var(--green)">YES → untouched, trust it</text>
+
+  <rect x="600" y="115" width="180" height="64" rx="10" fill="var(--redbg)" stroke="var(--red)" stroke-width="2"/>
+  <text x="690" y="143" text-anchor="middle" font-size="14" font-weight="600">Different?</text>
+  <text x="690" y="163" text-anchor="middle" font-size="12" style="fill:var(--red)">NO → forged, 401</text>
+
+  <path d="M240 55 L320 85" stroke="#667085" stroke-width="2" fill="none" marker-end="url(#a2)"/>
+  <path d="M240 147 L320 112" stroke="#667085" stroke-width="2" fill="none" marker-end="url(#a2)"/>
+  <path d="M530 85 L600 55" stroke="#667085" stroke-width="2" fill="none" marker-end="url(#a2)"/>
+  <path d="M530 105 L600 140" stroke="#667085" stroke-width="2" fill="none" marker-end="url(#a2)"/>
+  <defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#667085"/></marker></defs>
+</svg>
+<p>That's why the middleware does <b>no database lookup</b>. A matching signature already proves the server issued this token and nobody changed it.</p>
+</div>
+
+<!-- ============================================================ -->
+<h2>3. The middleware, check by check</h2>
+<p>This is the core of <code>auth_middleware.go</code>. A request has to pass <b>every</b> check from top to bottom. The first failure sends a <code>401</code> and calls <code>c.Abort()</code>, so the todo handler is never reached.</p>
+
+<div class="card flow">
+
+  <div class="start">Request arrives: <code>GET /todos</code> with header <code>Authorization: Bearer eyJ…</code></div>
+  <div class="down"><div></div><div></div><div></div></div>
+
+  <div class="row">
+    <div class="step"><span class="n">1</span><span class="q">Is there an Authorization header?</span><small><code>c.GetHeader("Authorization") != ""</code></small></div>
+    <div class="arrow-r">no ➜</div>
+    <div class="fail"><b>401</b> Auth header is required</div>
+  </div>
+  <div class="down"><div>yes</div><div></div><div></div></div>
+
+  <div class="row">
+    <div class="step"><span class="n">2</span><span class="q">Does it start with "Bearer "?</span><small><code>TrimPrefix</code> removes it. If nothing changed, the prefix was missing.</small></div>
+    <div class="arrow-r">no ➜</div>
+    <div class="fail"><b>401</b> Invalid authorization</div>
+  </div>
+  <div class="down"><div>yes</div><div></div><div></div></div>
+
+  <div class="row">
+    <div class="step"><span class="n">3</span><span class="q">Is it signed with HS256?</span><small>Rejects other algorithms, including the "alg: none" trick, before using the key.</small></div>
+    <div class="arrow-r">no ➜</div>
+    <div class="fail"><b>401</b> Invalid or expired token</div>
+  </div>
+  <div class="down"><div>yes</div><div></div><div></div></div>
+
+  <div class="row">
+    <div class="step"><span class="n">4</span><span class="q">Does the signature match? Not expired?</span><small><code>jwt.Parse</code> recomputes the signature with <code>cfg.JWTSecret</code> and checks <code>exp</code>. This is where forged tokens die.</small></div>
+    <div class="arrow-r">no ➜</div>
+    <div class="fail"><b>401</b> Invalid or expired token</div>
+  </div>
+  <div class="down"><div>yes</div><div></div><div></div></div>
+
+  <div class="row">
+    <div class="step"><span class="n">5</span><span class="q">Are the claims readable as a map?</span><small><code>token.Claims.(jwt.MapClaims)</code></small></div>
+    <div class="arrow-r">no ➜</div>
+    <div class="fail"><b>401</b> Invalid claims token</div>
+  </div>
+  <div class="down"><div>yes</div><div></div><div></div></div>
+
+  <div class="row">
+    <div class="step"><span class="n">6</span><span class="q">Is there a <code>user_id</code> string inside?</span><small><code>claims["user_id"].(string)</code></small></div>
+    <div class="arrow-r">no ➜</div>
+    <div class="fail"><b>401</b> Invalid claims token</div>
+  </div>
+  <div class="down"><div>yes</div><div></div><div></div></div>
+
+  <div class="row">
+    <div class="step"><span class="n">7</span><span class="q">Is <code>exp</code> still in the future?</span><small>A second, manual expiry check. Step 4 already covers this, so it's a harmless backup.</small></div>
+    <div class="arrow-r">no ➜</div>
+    <div class="fail"><b>401</b> Token expired</div>
+  </div>
+  <div class="down"><div>yes</div><div></div><div></div></div>
+
+  <div class="pass">
+    <b>All checks passed.</b>
+    <pre style="margin:8px 0 0">c.Set("user_id", userID)   // leave a note for the handler
+c.Next()                   // let the todo handler run</pre>
+  </div>
+</div>
+
+<div class="callout"><b>What <code>c.Abort()</code> does:</b> Gin keeps a list of functions for each route, called the <i>handler chain</i>. <code>c.Next()</code> moves on to the next one. <code>c.Abort()</code> stops the chain. Without <code>Abort()</code>, the handler would still run after you wrote a 401.</div>
+
+<!-- ============================================================ -->
+<h2>4. Where the middleware sits in your routes</h2>
+<p>In <code>main.go</code> the guard is attached once, to the whole <code>/todos</code> group.</p>
+<pre>todos := router.Group("/todos", middleware.AuthMiddleware(cfg))
+{
+    todos.POST("",    handlers.CreateTodoHandler(pool))
+    todos.GET("",     handlers.GetAllTodosHandler(pool))
+    todos.GET("/:id", handlers.GetTodoByIDHandler(pool))
+    todos.PUT("/:id", handlers.UpdateTodoHandler(pool))
+}</pre>
+
+<div class="card">
+<table>
+  <tr><th>Route</th><th>Guard?</th><th>Why</th></tr>
+  <tr><td><code>GET /</code></td><td><span class="tag t-red">none</span></td><td>Health check, anyone may call it</td></tr>
+  <tr><td><code>POST /auth/register</code></td><td><span class="tag t-red">none</span></td><td>New users have no token yet</td></tr>
+  <tr><td><code>POST /auth/login</code></td><td><span class="tag t-red">none</span></td><td>This is where the token is created</td></tr>
+  <tr><td><code>POST /todos</code></td><td><span class="tag t-green">guarded</span></td><td>Needs to know who owns the new todo</td></tr>
+  <tr><td><code>GET /todos</code></td><td><span class="tag t-green">guarded</span></td><td>Lists only your todos</td></tr>
+  <tr><td><code>GET /todos/:id</code></td><td><span class="tag t-green">guarded</span></td><td>Only if it is yours</td></tr>
+  <tr><td><code>PUT /todos/:id</code></td><td><span class="tag t-green">guarded</span></td><td>Only if it is yours</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2>5. The full journey of one good request</h2>
+<p>Here is <code>POST /todos</code> from the client to the database and back, showing who talks to whom, in order.</p>
+
+<div class="card">
+<svg viewBox="0 0 800 560" role="img" aria-label="Sequence diagram of a successful create todo request">
+  <defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#667085"/></marker>
+  <marker id="a3g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#15803d"/></marker></defs>
+
+  <!-- lifelines -->
+  <g font-size="14" font-weight="600" text-anchor="middle">
+    <rect x="20"  y="10" width="120" height="36" rx="8" fill="var(--bluebg)"  stroke="var(--blue)"  stroke-width="2"/><text x="80"  y="33">Client</text>
+    <rect x="215" y="10" width="140" height="36" rx="8" fill="var(--amberbg)" stroke="var(--amber)" stroke-width="2"/><text x="285" y="33">Middleware</text>
+    <rect x="440" y="10" width="120" height="36" rx="8" fill="var(--greenbg)" stroke="var(--green)" stroke-width="2"/><text x="500" y="33">Handler</text>
+    <rect x="640" y="10" width="140" height="36" rx="8" fill="var(--card)"    stroke="var(--line)"  stroke-width="2"/><text x="710" y="33">Postgres</text>
+  </g>
+  <g stroke="var(--line)" stroke-dasharray="4 5" stroke-width="2">
+    <line x1="80"  y1="46" x2="80"  y2="545"/>
+    <line x1="285" y1="46" x2="285" y2="545"/>
+    <line x1="500" y1="46" x2="500" y2="545"/>
+    <line x1="710" y1="46" x2="710" y2="545"/>
+  </g>
+
+  <!-- 1 -->
+  <line x1="80" y1="80" x2="281" y2="80" stroke="#667085" stroke-width="2" marker-end="url(#a3)"/>
+  <text x="180" y="72" text-anchor="middle" font-size="12">① POST /todos + Bearer token</text>
+
+  <!-- 2 self -->
+  <rect x="295" y="100" width="170" height="86" rx="8" fill="var(--amberbg)" stroke="var(--amber)"/>
+  <text x="380" y="120" text-anchor="middle" font-size="12" font-weight="700">② verify token</text>
+  <text x="380" y="140" text-anchor="middle" font-size="11" class="muted">header? Bearer? HS256?</text>
+  <text x="380" y="156" text-anchor="middle" font-size="11" class="muted">signature? not expired?</text>
+  <text x="380" y="172" text-anchor="middle" font-size="11" class="muted">read user_id from claims</text>
+
+  <!-- 3 -->
+  <rect x="295" y="200" width="170" height="30" rx="8" fill="var(--amberbg)" stroke="var(--amber)"/>
+  <text x="380" y="220" text-anchor="middle" font-size="12" class="mono">③ c.Set("user_id", id)</text>
+
+  <line x1="285" y1="256" x2="496" y2="256" stroke="var(--green)" stroke-width="2" marker-end="url(#a3g)"/>
+  <text x="392" y="248" text-anchor="middle" font-size="12" style="fill:var(--green)">④ c.Next()</text>
+
+  <!-- 5 -->
+  <rect x="510" y="280" width="170" height="64" rx="8" fill="var(--greenbg)" stroke="var(--green)"/>
+  <text x="595" y="300" text-anchor="middle" font-size="12" font-weight="700">⑤ read c.GetString("user_id")</text>
+  <text x="595" y="320" text-anchor="middle" font-size="11" class="muted">parse JSON body</text>
+  <text x="595" y="335" text-anchor="middle" font-size="11" class="muted">title is required</text>
+
+  <!-- 6 -->
+  <line x1="500" y1="378" x2="706" y2="378" stroke="#667085" stroke-width="2" marker-end="url(#a3)"/>
+  <text x="603" y="370" text-anchor="middle" font-size="12">⑥ INSERT (user_id, title, …)</text>
+
+  <!-- 7 -->
+  <line x1="710" y1="414" x2="504" y2="414" stroke="#667085" stroke-width="2" marker-end="url(#a3)"/>
+  <text x="607" y="406" text-anchor="middle" font-size="12">⑦ new row returned</text>
+
+  <!-- 8 -->
+  <line x1="500" y1="470" x2="84" y2="470" stroke="var(--green)" stroke-width="2" marker-end="url(#a3g)"/>
+  <text x="292" y="462" text-anchor="middle" font-size="12" style="fill:var(--green)">⑧ 201 Created + todo JSON</text>
+
+  <text x="80" y="520" text-anchor="middle" font-size="11" class="muted">client never sent its user_id</text>
+  <text x="80" y="536" text-anchor="middle" font-size="11" class="muted">the server took it from the token</text>
+</svg>
+</div>
+
+<div class="callout"><b>Why this matters:</b> the handler never trusts a <code>user_id</code> written in the request body. It takes the one the middleware stored after proving the token was genuine. A caller can't pretend to be someone else.</div>
+
+<!-- ============================================================ -->
+<h2>6. Four example requests</h2>
+
+<div class="two">
+  <div class="card scenario">
+    <h3><span class="tag t-green">200</span> Good token</h3>
+    <ol class="trace">
+      <li>Header present, <code>Bearer</code> OK</li>
+      <li>Signature matches, not expired</li>
+      <li><code>user_id</code> found → stored</li>
+      <li>Handler runs, DB returns your todos</li>
+    </ol>
+  </div>
+  <div class="card scenario">
+    <h3><span class="tag t-red">401</span> No token</h3>
+    <ol class="trace">
+      <li>Check 1 fails: no header</li>
+      <li><code>Abort()</code>, handler never runs</li>
+      <li>DB is never touched</li>
+    </ol>
+  </div>
+  <div class="card scenario">
+    <h3><span class="tag t-red">401</span> Tampered token</h3>
+    <ol class="trace">
+      <li>Someone edits <code>user_id</code> in the payload</li>
+      <li>Check 4: recomputed signature ≠ token's</li>
+      <li><code>Abort()</code>, "Invalid or expired token"</li>
+    </ol>
+  </div>
+  <div class="card scenario">
+    <h3><span class="tag t-amber">404</span> Real token, someone else's todo</h3>
+    <ol class="trace">
+      <li>Middleware passes: the token is genuine</li>
+      <li>Handler runs <code>WHERE id=$1 AND user_id=$2</code></li>
+      <li>No row for you → 404, not another user's data</li>
+    </ol>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2>7. Two different questions, two different layers</h2>
+<div class="card">
+<table>
+  <tr><th></th><th>Authentication</th><th>Authorization</th></tr>
+  <tr><td><b>Question</b></td><td>Who are you? Is your badge real?</td><td>May you touch <i>this</i> todo?</td></tr>
+  <tr><td><b>Where</b></td><td><code>auth_middleware.go</code></td><td><code>todo_repository.go</code> queries</td></tr>
+  <tr><td><b>How</b></td><td>JWT signature + expiry</td><td><code>AND user_id = $n</code></td></tr>
+  <tr><td><b>Failure</b></td><td>401 Unauthorized</td><td>404 Not Found</td></tr>
+</table>
+<p style="margin-top:12px">The middleware answers only the first question. The second one is answered by the database query, using the <code>user_id</code> the middleware left behind.</p>
+</div>
+
+<h2>Known limits</h2>
+<div class="card">
+  <ul style="margin:0;padding-left:20px">
+    <li><b>No database lookup on each request.</b> If you delete a user, their old token keeps working until its 24-hour expiry.</li>
+    <li><b>No logout.</b> Tokens can't be cancelled early. A production system would use short-lived tokens or a revocation list.</li>
+    <li><b>Old todos</b> created before the <code>user_id</code> migration have no owner, so no one can see them now.</li>
+  </ul>
+</div>
+
+</main>
+</body>
+</html>

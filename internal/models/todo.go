@@ -6,6 +6,7 @@ import(
 
 type Todo struct{
 	ID int `json:"id" db:"id"`
+	UserID string `json:"user_id,omitempty" db:"user_id"`
 	Title string `json:"title" db:"title"`
 	Completed bool `json:"completed" db:"completed"`
 	CreatedAt time.Time `json:"created_at" db:"created_at"`
